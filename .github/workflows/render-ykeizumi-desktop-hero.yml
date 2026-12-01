@@ -1,0 +1,67 @@
+name: Ykeizumi desktop hero — isolated Remotion render
+on:
+  push:
+    branches: [motion/ykeizumi-desktop-hero-20261201]
+    paths: ['motion/ykeizumi/scripts/capture-desktop.mjs','motion/ykeizumi/src/desktop-hero.tsx','.github/workflows/render-ykeizumi-desktop-hero.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ykeizumi-desktop-hero
+  cancel-in-progress: true
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install render dependencies
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts remotion@4.0.370 @remotion/cli@4.0.370 react@19.1.1 react-dom@19.1.1 playwright-core@1.55.0
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Build original case locally
+        run: |
+          npm run build
+          python3 -m http.server 4173 --bind 127.0.0.1 -d dist >/tmp/ykeizumi-local.log 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
+          curl --fail http://127.0.0.1:4173/ >/dev/null
+      - name: Capture real desktop states
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: node motion/ykeizumi/scripts/capture-desktop.mjs
+      - name: Render dedicated 16:9 composition
+        run: |
+          mkdir -p release /tmp/desktop-qa
+          npx remotion browser ensure
+          npx remotion render motion/ykeizumi/src/desktop-hero.tsx YkeizumiDesktopHero release/ykeizumi-desktop-hero.mp4 --public-dir=public --codec=h264 --crf=24 --concurrency=2
+          npx remotion still motion/ykeizumi/src/desktop-hero.tsx YkeizumiDesktopHero /tmp/desktop-qa/hero.png --public-dir=public --frame=0
+          npx remotion still motion/ykeizumi/src/desktop-hero.tsx YkeizumiDesktopHero /tmp/desktop-qa/services.png --public-dir=public --frame=180
+          npx remotion still motion/ykeizumi/src/desktop-hero.tsx YkeizumiDesktopHero /tmp/desktop-qa/footer.png --public-dir=public --frame=480
+      - name: Verify resolution, loop and delivery size
+        run: |
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate -show_entries format=duration -of default=noprint_wrappers=1 release/ykeizumi-desktop-hero.mp4 | tee /tmp/desktop-qa/ffprobe.txt
+          grep -qx 'width=1920' /tmp/desktop-qa/ffprobe.txt
+          grep -qx 'height=1080' /tmp/desktop-qa/ffprobe.txt
+          grep -qx 'avg_frame_rate=30/1' /tmp/desktop-qa/ffprobe.txt
+          grep -qx 'codec_name=h264' /tmp/desktop-qa/ffprobe.txt
+          test "$(stat -c %s release/ykeizumi-desktop-hero.mp4)" -le 25165824
+          npx remotion still motion/ykeizumi/src/desktop-hero.tsx YkeizumiDesktopHero /tmp/desktop-qa/last.png --public-dir=public --frame=599
+          cmp /tmp/desktop-qa/hero.png /tmp/desktop-qa/last.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YkeizumiDesktopHero
+          path: |
+            release/ykeizumi-desktop-hero.mp4
+            /tmp/desktop-qa/
+          if-no-files-found: error
+      - name: Save verified MP4 to isolated render branch only
+        if: github.ref == 'refs/heads/motion/ykeizumi-desktop-hero-20261201'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f release/ykeizumi-desktop-hero.mp4
+          git diff --cached --quiet || git commit -m 'chore(motion): verified desktop hero MP4 [skip ci]'
+          git push origin HEAD:motion/ykeizumi-desktop-hero-20261201
